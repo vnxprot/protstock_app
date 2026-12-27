@@ -90,7 +90,7 @@ target. Repair is dispatched only below the conservative 500 MB limit.
 Lần audit ngày 27/12/2026 cho thấy PostgreSQL ở 605,2 MB và không còn dòng nào đủ điều kiện theo luật cũ. Ba thay đổi được áp dụng:
 
 - **Challenger đang tạm dừng:** dòng WATCH không có kết quả T+ của engine `v0.0.0-challenger-trend1` được lưu trữ và xoá sau 14 ngày, thay vì 180 ngày. Đây cũng là mốc mà bằng chứng của dòng đó đã nằm trong Storage.
-- **Vùng hỗ trợ kháng cự đã thay thế:** vùng `active = false` có `as_of_date` cũ hơn 10 phiên VN-Index được lưu trữ và xoá. Việc này cũng chạy trong lượt `rollover` hằng tuần.
+- **Vùng hỗ trợ kháng cự cũ:** các vùng có `as_of_date` cũ hơn 10 phiên VN-Index được lưu trữ và xoá. Ứng dụng chỉ đọc vùng của phiên mới nhất, nên cờ `active` không còn phân biệt được vùng đang dùng. Luật này cũng chạy trong lượt `rollover` hằng tuần.
 - **Dọn phần bị chiếm:** lượt `reclaim-history` chạy `VACUUM FULL` cho mọi bảng có từ 1.000 dòng chết, hoặc bảng không còn dòng sống mà vẫn chiếm từ 1 MB. Bảng `daily_prices`, `derived_bars` và `technical_snapshots` còn được dọn khi phần dữ liệu vật lý lớn gấp đôi số byte mà các dòng sống cần. Lần audit ngày 27/12/2026 cho thấy `daily_prices` chiếm 142 MB trong khi các dòng chỉ cần khoảng 30 MB.
 
 Từ ngày 28/12/2026, lượt `reclaim-history` tự thực hiện cả hai lần lưu trữ và xoá dòng ở trên trong cùng một lần chạy, rồi mới dọn phần bị chiếm. Vì vậy chỉ cần kích hoạt đúng một lần chạy.

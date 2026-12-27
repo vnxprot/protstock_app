@@ -61,8 +61,8 @@ ARCHIVES = (
      "engine_version <> 'v0.0.0-challenger-trend1' and not exists (select 1 from public.challenger_strategy_tplus_outcomes o where o.symbol_id=t.symbol_id and o.signal_date=t.trading_date and o.engine_version=t.engine_version and o.strategy_code=t.strategy_code)"),
     ("cold_challenger_strategies", "public.challenger_strategy_assessments",
      "engine_version = 'v0.0.0-challenger-trend1' and trading_date < date '{assessment_cutoff}' and action='WATCH' and not exists (select 1 from public.challenger_strategy_tplus_outcomes o where o.symbol_id=t.symbol_id and o.signal_date=t.trading_date and o.engine_version=t.engine_version and o.strategy_code=t.strategy_code)"),
-    # Zones the analysis no longer reads: superseded on a session older than the hot window.
-    ("superseded_zones", "public.support_resistance_zones", "not active and as_of_date < date '{zone_cutoff}'"),
+    # Zone snapshots older than the hot window; the app reads only the latest as_of_date per symbol.
+    ("superseded_zones", "public.support_resistance_zones", "as_of_date < date '{zone_cutoff}'"),
 )
 
 ROW_ARCHIVE_SETS = {"research_price_bars", "research_price_sync_status", "cold_challenger_strategies", "superseded_zones"}
@@ -150,8 +150,9 @@ def heap_mostly_empty(conn, table) -> bool:
         return False
     relation = sql.Identifier("public", table)
     with conn.cursor() as cursor:
+        # A qualified name in an expression is read as a column reference, so pass a regclass text instead.
         cursor.execute(sql.SQL("""select pg_relation_size({}), (select n_live_tup from pg_stat_user_tables
-            where schemaname = 'public' and relname = %s)""").format(relation), (table,))
+            where schemaname = 'public' and relname = %s)""").format(sql.Literal("public." + table)), (table,))
         heap, live = cursor.fetchone()
         if not live or heap < 5_000_000:
             return False
