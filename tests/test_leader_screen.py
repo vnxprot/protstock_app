@@ -1,6 +1,6 @@
 from datetime import date, timedelta
 
-from protstock.investment_modules import rank_strength
+from protstock.investment_modules import VERSION, leader_snapshot, rank_strength
 from protstock.leader_screen import assess_leaders, early_breakout, set_strength_flag
 
 
@@ -41,6 +41,14 @@ def test_rising_stock_passes_seven_template_conditions_and_rising_rs():
     assert leaders["criteria"]["long_ma"] is True
     assert leaders["metrics"]["rs_slope26_pct"] > 0
     assert leaders["metrics"]["long_ma_gap_pct"] > 0
+
+
+def test_leader_snapshot_keeps_only_what_the_tab_reads():
+    rows = [{"symbol_id": 1, "as_of_date": "2026-12-26", "version": VERSION,
+             "evidence": {"close": 50, "rs_percentile": 88.0, "early_breakout": True, "leaders": {"available": True}}}]
+    assert leader_snapshot(rows) == {"as_of_date": "2026-12-26", "version": VERSION,
+                                     "rows": [{"symbol_id": 1, "rs_percentile": 88.0, "early_breakout": True, "leaders": {"available": True}}]}
+    assert leader_snapshot([])["rows"] == []
 
 
 def test_short_history_is_reported_as_unavailable():

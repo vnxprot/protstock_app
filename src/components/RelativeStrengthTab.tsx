@@ -125,7 +125,7 @@ function RsSummaryStrip({ summary }: { summary: RsSummary }) {
   </dl>
 }
 
-type LeaderRow = { symbol_id: number; as_of_date: string; leaders: LeaderEvidence | null; rs: number | null; early: boolean | null }
+type LeaderRow = { symbol_id: number; leaders: LeaderEvidence | null; rs_percentile: number | null; early_breakout: boolean | null }
 type Breadth = { trading_date: string; pct_above_sma50: number | null; coverage_status: string; vnindex_trend_state: string | null; sector_breadth: SectorHealth[] | null }
 type Financial = { symbol_id: number; financial: PeriodRow[] | null; status: string; fetched_at: string | null }
 type LeaderContext = { rows: LeaderRow[]; breadth: Breadth | null; indexBars: IndexBar[]; earnings: Map<number, boolean | null>; asOf: string }
@@ -183,14 +183,14 @@ export function RelativeStrengthTab({ authenticated, active, tradingDates, symbo
     queryFn: async ({ signal }) => {
       const index = await supabase!.from('market_indices').select('id').eq('code', 'VNINDEX').single()
       if (index.error) throw index.error
-      const [rows, breadth, prices, financial, preferences] = await Promise.all([
-        supabase!.from('investment_module_current').select('symbol_id,as_of_date,evidence').abortSignal(signal),
+      const [snapshot, breadth, prices, financial, preferences] = await Promise.all([
+        supabase!.storage.from('leader-screen').download('leader-screen.json.gz'),
         supabase!.from('market_breadth_snapshots').select('trading_date,pct_above_sma50,coverage_status,vnindex_trend_state,sector_breadth').eq('trading_date', latest).abortSignal(signal).maybeSingle(),
         supabase!.from('market_index_prices').select('trading_date,high,low,close,volume').eq('index_id', index.data.id).lte('trading_date', latest).order('trading_date', { ascending: false }).limit(320).abortSignal(signal),
         supabase!.from('canslim_vci_data').select('symbol_id,financial,status,fetched_at').abortSignal(signal),
         supabase!.from('canslim_preferences').select('settings').limit(1).abortSignal(signal).maybeSingle(),
       ])
-      const failure = rows.error || breadth.error || prices.error || financial.error || preferences.error
+      const failure = breadth.error || prices.error || financial.error || preferences.error
       if (failure) throw failure
       const config = (preferences.data?.settings ?? undefined) as Config | undefined
       const earnings = new Map<number, boolean | null>()
@@ -198,17 +198,17 @@ export function RelativeStrengthTab({ authenticated, active, tradingDates, symbo
         const verdict = earningsVerdict(row.financial ?? undefined, config, row.status, row.fetched_at)
         earnings.set(row.symbol_id, verdict === 'PASS' ? true : verdict === 'FAIL' ? false : null)
       }
-      const moduleRows = (rows.data ?? []) as unknown as { symbol_id: number; as_of_date: string; evidence: Record<string, unknown> }[]
+      // The weekly screen is one compressed Storage object; an absent object means no published screen yet.
+      let published: { as_of_date?: string; rows?: LeaderRow[] } = {}
+      if (snapshot.data) {
+        const text = await new Response(snapshot.data.stream().pipeThrough(new DecompressionStream('gzip'))).text()
+        published = JSON.parse(text)
+      }
       return {
-        rows: moduleRows.map(row => ({
-          symbol_id: row.symbol_id, as_of_date: row.as_of_date,
-          leaders: (row.evidence.leaders as LeaderEvidence | undefined) ?? null,
-          rs: typeof row.evidence.rs_percentile === 'number' ? row.evidence.rs_percentile : null,
-          early: typeof row.evidence.early_breakout === 'boolean' ? row.evidence.early_breakout : null,
-        })),
+        rows: published.rows ?? [],
         breadth: (breadth.data ?? null) as Breadth | null,
         indexBars: (prices.data as IndexBar[]).slice().reverse(),
-        earnings, asOf: moduleRows[0]?.as_of_date ?? latest,
+        earnings, asOf: published.as_of_date ?? latest,
       }
     },
   })
@@ -222,7 +222,7 @@ export function RelativeStrengthTab({ authenticated, active, tradingDates, symbo
       const score = leaderScore(checks)
       return [{
         symbol: stock.symbol, symbolId: row.symbol_id, sector: stock.sector?.trim() || 'Chưa phân ngành', evidence: row.leaders,
-        rs: row.rs, early: row.early, checks, passed: score.passed, applicable: score.applicable, trendTemplate: row.leaders.trend_template_passed ?? 0,
+        rs: row.rs_percentile, early: row.early_breakout, checks, passed: score.passed, applicable: score.applicable, trendTemplate: row.leaders.trend_template_passed ?? 0,
       }]
     })
     const indexBars = data?.indexBars ?? []

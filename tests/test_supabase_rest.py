@@ -86,6 +86,9 @@ def test_market_history_prices_reset_pagination_each_month() -> None:
     requests: list[httpx.Request] = []
 
     def handler(request: httpx.Request) -> httpx.Response:
+        # No archived VCI history overlaps the window, so only the table pages are read.
+        if request.url.path.endswith("/daily_price_archives"):
+            return httpx.Response(200, json=[])
         requests.append(request)
         month = request.url.params.get_list("trading_date")
         if month == ["gte.2026-01-30", "lte.2026-01-31"]:
@@ -107,6 +110,8 @@ def test_coverage_dates_exclude_a_previous_vendor_revision() -> None:
     from datetime import date
 
     def handler(request: httpx.Request) -> httpx.Response:
+        if request.url.path.endswith("/daily_price_archives"):
+            return httpx.Response(200, json=[])
         assert request.url.params["symbol_id"] == "eq.7"
         return httpx.Response(200, json=[
             {"trading_date": "2026-01-02", "source": "KBS_VNSTOCK_5.0.0", "data_revision": "old", "price_basis": "VENDOR_CORPORATE_ACTION_ADJUSTED", "quality_status": "VALID"},

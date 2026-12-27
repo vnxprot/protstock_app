@@ -39,7 +39,7 @@ Bảng các đợt ghi giá cách đỉnh cũ, VN-Index cách mức tại tuần
 
 ## Ứng viên dẫn dắt
 
-Bảng nằm trong cùng tab, tính trên tuần đã đóng cửa và được module Chu kỳ cổ phiếu tính lại sau mỗi phiên. Điểm là số tiêu chí đạt, không phải xác suất tăng.
+Bảng nằm trong cùng tab, tính trên tuần đã đóng cửa và được module Chu kỳ cổ phiếu tính lại sau mỗi phiên. Kết quả được ghi vào một tệp nén khoảng 30 KB trong bucket riêng tư `leader-screen` của Supabase Storage, không vào bảng cơ sở dữ liệu. Vì vậy bảng vẫn được cập nhật cả khi database vượt mức trần 450 MB và lần làm mới bảng của module bị bỏ qua. Điểm là số tiêu chí đạt, không phải xác suất tăng.
 
 | Bước | Nội dung |
 |---|---|

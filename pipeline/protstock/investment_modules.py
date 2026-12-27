@@ -6,6 +6,7 @@ All thresholds below are Prot heuristics, not proprietary IBD ratings.
 from __future__ import annotations
 
 import argparse
+import gzip
 import json
 from datetime import date
 from statistics import mean, median
@@ -14,6 +15,7 @@ from .config import Settings
 from .eod import _coherent_benchmark_rows, _confirmed_week_end, _stock_rows_as_of
 from .leader_screen import assess_leaders, early_breakout, set_strength_flag
 from .price_basis import same_source_window, with_volume_segments, volume_window_is_comparable
+from .research_archive import check_storage_budget
 from .supabase_rest import SupabaseRestClient
 from .timeframes import aggregate_bars
 from .wyckoff import classify_wyckoff
@@ -136,11 +138,29 @@ def rank_strength(items: list[dict]) -> None:
         set_strength_flag(evidence.get("leaders") or {}, evidence.get("rs_percentile"))
 
 
+LEADER_BUCKET = "leader-screen"
+LEADER_OBJECT = "leader-screen.json.gz"
+
+
+def leader_snapshot(rows: list[dict]) -> dict:
+    """Only what the leader tab reads; no prices or full module evidence leave the database."""
+    return {"as_of_date": rows[0]["as_of_date"] if rows else None, "version": VERSION,
+            "rows": [{"symbol_id": row["symbol_id"], "rs_percentile": row["evidence"].get("rs_percentile"),
+                      "early_breakout": row["evidence"].get("early_breakout"), "leaders": row["evidence"].get("leaders")}
+                     for row in rows]}
+
+
+def publish_leader_snapshot(client: SupabaseRestClient, snapshot: dict) -> None:
+    content = gzip.compress(json.dumps(snapshot, separators=(",", ":"), default=str).encode(), mtime=0)
+    check_storage_budget(client._archive().client, len(content))
+    response = client._request("POST", f"/storage/v1/object/{LEADER_BUCKET}/{LEADER_OBJECT}", content=content,
+                              headers={"x-upsert": "true", "Content-Type": "application/gzip", "Cache-Control": "max-age=300"})
+    response.raise_for_status()
+
+
 def refresh(client: SupabaseRestClient, cutoff: date | None = None) -> dict:
     capacity = client._request("POST", "/rpc/investment_modules_capacity", json={})
     capacity.raise_for_status()
-    if not capacity.json().get("allowed"):
-        return {"status": "SKIPPED_CAPACITY", **capacity.json()}
     jobs = client._pages("job_runs", {"select": "trading_date,source_revision", "status": "eq.SUCCEEDED",
         "source_revision": "eq.core-rules-v0.0.0-trend1", "counts->>published_signals": "not.is.null",
         "order": "trading_date.desc,finished_at.desc"}, 1)
@@ -168,9 +188,14 @@ def refresh(client: SupabaseRestClient, cutoff: date | None = None) -> dict:
         pending.append({"symbol_id": stock["id"], "as_of_date": end.isoformat(), "version": VERSION,
                         "source_revision": publication_revision, "evidence": evidence})
     rank_strength(pending)
+    # The leader screen lives in one Storage object, so it stays fresh even when
+    # the database reserve stops the table refresh below.
+    publish_leader_snapshot(client, leader_snapshot(pending))
+    if not capacity.json().get("allowed"):
+        return {"status": "SKIPPED_CAPACITY", **capacity.json(), "leader_snapshot": "PUBLISHED"}
     response = client._request("POST", "/rpc/publish_investment_modules", json={"p_rows": pending})
     response.raise_for_status()
-    return response.json()
+    return {**response.json(), "leader_snapshot": "PUBLISHED"}
 
 
 def main() -> None:
