@@ -15,6 +15,8 @@ Personal PWA for end-of-day analysis of a curated Vietnamese stock universe.
 
 Prot Stock restarts its current release numbering at v0.0.0. Stock and VN-Index OHLCV use public VCI endpoints directly, with direct KBS as a whole-series fallback. No vnstock SDK, API key or data subscription is required. The full historical programme starts on 1 January 2021. EOD calculations use the selected vendor's reported prices and volume without a separate corporate-action reconciliation gate. Source and data revision remain recorded. See [v0.0.0 release plan and checklist](docs/release-v0.0.0.md). Historical revision IDs remain available for reproducibility.
 
+The Thị trường page has a Sức mạnh dẫn dắt tab that charts one universe symbol against VN-Index with a normalized Relative Strength line from 2021. See [Sức mạnh dẫn dắt](docs/suc-manh-dan-dat.md).
+
 ## Historical development
 
 Windows provides the full research workspace. iPhone navigation prioritizes Overview, Watchlist and Journal, with remaining tools in the account menu according to account permissions.

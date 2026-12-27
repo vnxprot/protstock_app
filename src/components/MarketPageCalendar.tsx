@@ -11,10 +11,13 @@ import { supabase } from '../lib/supabase'
 import '../market-page.css'
 import { HealthMethodDetails } from './HealthMethodDetails'
 import { MarketFlowRadar } from './MarketFlowRadar'
+import { RelativeStrengthTab } from './RelativeStrengthTab'
 import { SoftSelect } from './SoftSelect'
 
 type Membership = { symbol_id: number; status: string }
 type ChartPoint = { key: string; label: string; score: number | null; complete: boolean }
+const MARKET_VIEWS = [['sectors', 'Nhóm ngành'], ['radar', 'Radar dòng tiền'], ['rs', 'Sức mạnh dẫn dắt']] as const
+type MarketView = typeof MARKET_VIEWS[number][0]
 
 const pct = (value: number | null | undefined) => value == null ? '—' : `${Number(value).toFixed(1)}%`
 const score = (value: number | null | undefined) => value == null ? '—' : Number(value).toFixed(1)
@@ -115,7 +118,7 @@ function MarketSessionTop({ day, enabled }: { day: string; enabled: boolean }) {
 
 export function MarketPage({ authenticated }: { authenticated: boolean }) {
   const symbols = useSymbols(authenticated)
-  const [marketView, setMarketView] = useState<'sectors' | 'radar'>('sectors')
+  const [marketView, setMarketView] = useState<MarketView>('sectors')
   const [anchorDate, setAnchorDate] = useState('')
   const [grain, setGrain] = useState<SectorGrain>('day')
   const [section, setSection] = useState<SectorView>('health')
@@ -222,16 +225,21 @@ export function MarketPage({ authenticated }: { authenticated: boolean }) {
     <div className="market-section-switch market-main-tabs" role="tablist" aria-label="Thị trường" onKeyDown={event => {
       if (!['ArrowLeft', 'ArrowRight', 'Home', 'End'].includes(event.key)) return
       event.preventDefault()
-      const next = event.key === 'Home' ? 'sectors' : event.key === 'End' ? 'radar' : marketView === 'sectors' ? 'radar' : 'sectors'
-      setMarketView(next)
-      event.currentTarget.querySelector<HTMLButtonElement>(`#market-view-${next}`)?.focus()
+      const current = MARKET_VIEWS.findIndex(([view]) => view === marketView)
+      const next = event.key === 'Home' ? 0 : event.key === 'End' ? MARKET_VIEWS.length - 1
+        : Math.max(0, Math.min(MARKET_VIEWS.length - 1, current + (event.key === 'ArrowRight' ? 1 : -1)))
+      setMarketView(MARKET_VIEWS[next][0])
+      event.currentTarget.querySelector<HTMLButtonElement>(`#market-view-${MARKET_VIEWS[next][0]}`)?.focus()
     }}>
-      {(['sectors', 'radar'] as const).map(view => <button key={view} type="button" id={`market-view-${view}`} role="tab"
+      {MARKET_VIEWS.map(([view, label]) => <button key={view} type="button" id={`market-view-${view}`} role="tab"
         aria-controls={`market-panel-${view}`} aria-selected={marketView === view} tabIndex={marketView === view ? 0 : -1}
-        className={marketView === view ? 'active' : ''} onClick={() => setMarketView(view)}>{view === 'sectors' ? 'Nhóm ngành' : 'Radar dòng tiền'}</button>)}
+        className={marketView === view ? 'active' : ''} onClick={() => setMarketView(view)}>{label}</button>)}
     </div>
     <div id="market-panel-radar" role="tabpanel" aria-labelledby="market-view-radar" hidden={marketView !== 'radar'}>
       <MarketFlowRadar authenticated={authenticated} active={marketView === 'radar'} tradingDates={marketDates}/>
+    </div>
+    <div id="market-panel-rs" role="tabpanel" aria-labelledby="market-view-rs" hidden={marketView !== 'rs'}>
+      <RelativeStrengthTab authenticated={authenticated} active={marketView === 'rs'} tradingDates={marketDates} symbols={universe}/>
     </div>
     <div id="market-panel-sectors" className="market-sector-tab" role="tabpanel" aria-labelledby="market-view-sectors" hidden={marketView !== 'sectors'}>
     {(symbols.isError || market.isError || history.isError || memberships.isError) && <p className="market-error" role="alert">Không tải được thống kê thị trường. Hãy thử tải lại trang.</p>}
