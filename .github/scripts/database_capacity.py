@@ -266,7 +266,7 @@ def report_column_weights(conn):
         where table_schema = 'public' and table_name = 'daily_prices' order by ordinal_position""")]
     if not columns:
         return
-    sizes = ", ".join(f'coalesce(sum(pg_column_size(t."{name}"), 0), 0) as "{name}"' for name in columns)
+    sizes = ", ".join(f'coalesce(sum(pg_column_size(t."{name}")), 0) as "{name}"' for name in columns)
     row = conn.execute(f'select count(*), round(avg(pg_column_size(t.*)), 1), {sizes} from public.daily_prices t').fetchone()
     print(f"Price row bytes: {row[0]:,} rows, {row[1]} bytes per row on average", flush=True)
     for name, total in sorted(zip(columns, row[2:]), key=lambda item: -item[1]):
@@ -284,7 +284,7 @@ def archive_analysis(conn, storage, *, measure=False, retry_vacuum=False):
         field = "monthly_context" if table == "technical_snapshots" else "evidence"
         scope = f"t.{field} <> '{{}}'::jsonb and not (t.{field} ? '_historyObject') and ({protected_scope})"
         dates = conn.execute(f"""select distinct t.{day_column} from public.{table} t
-            where t.{day_column} < %s and {scope} order by 1""", cutoff).fetchall()
+            where t.{day_column} < %s and {scope} order by 1""", (cutoff,)).fetchall()
         select = f"""select count(*), coalesce(jsonb_object_agg({key}, jsonb_build_object('evidence', t.{field})), '{{}}'::jsonb)::text
             from public.{table} t
             where t.{day_column} = %s and {scope}"""
