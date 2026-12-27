@@ -12,6 +12,7 @@ from statistics import mean, median
 
 from .config import Settings
 from .eod import _coherent_benchmark_rows, _confirmed_week_end, _stock_rows_as_of
+from .leader_screen import assess_leaders, early_breakout, set_strength_flag
 from .price_basis import same_source_window, with_volume_segments, volume_window_is_comparable
 from .supabase_rest import SupabaseRestClient
 from .timeframes import aggregate_bars
@@ -71,7 +72,7 @@ def cycle_assessment(weeks: list[dict], daily: list[dict]) -> dict:
 
 def assess_prices(rows: list[dict], benchmark: list[dict], confirmed_week_end: date | None) -> dict:
     if len(rows) < 60 or not same_source_window(rows):
-        return {"quality": "INSUFFICIENT", "setup": "UNKNOWN", "cycle": {"state": "UNKNOWN", "candidate": "UNKNOWN", "reason": "INSUFFICIENT_CANONICAL_HISTORY"}}
+        return {"quality": "INSUFFICIENT", "setup": "UNKNOWN", "cycle": {"state": "UNKNOWN", "candidate": "UNKNOWN", "reason": "INSUFFICIENT_CANONICAL_HISTORY"}, "leaders": {"available": False}}
     close = float(rows[-1]["close"])
     prior = rows[-51:-1]
     pivot = max(float(row["high"]) for row in prior)
@@ -95,6 +96,7 @@ def assess_prices(rows: list[dict], benchmark: list[dict], confirmed_week_end: d
     elif sma200 and close > sma200 and 0 <= (close / sma50 - 1) * 100 <= 3:
         setup = "PULLBACK"
     weekly = aggregate_bars(rows, "W", confirmed_week_end=confirmed_week_end)
+    leaders = assess_leaders(rows, weekly, benchmark)
     market_by_date = {row["date"]: row for row in benchmark}
     rs = {}
     for periods, label in ((63, "rs3m"), (126, "rs6m"), (252, "rs12m")):
@@ -114,7 +116,8 @@ def assess_prices(rows: list[dict], benchmark: list[dict], confirmed_week_end: d
             "volume_ratio50": round(volume_ratio, 3) if volume_ratio is not None else None,
             "range_width_pct": round(width, 2), "high52_distance_pct": round((close / high52 - 1) * 100, 2) if high52 else None,
             "liquidity_vnd": round(liquidity), "sma50": round(sma50, 4), "sma200": round(sma200, 4) if sma200 else None,
-            **rs, "cycle": cycle_assessment(weekly, rows)}
+            **rs, "cycle": cycle_assessment(weekly, rows),
+            "leaders": leaders, "early_breakout": early_breakout(leaders, close, volume_ratio) if leaders.get("available") else None}
 
 
 def rank_strength(items: list[dict]) -> None:
@@ -130,6 +133,7 @@ def rank_strength(items: list[dict]) -> None:
             below = sum(other["evidence"]["rs12m"] < value for other in eligible)
             equal = sum(other["evidence"]["rs12m"] == value for other in eligible)
             evidence["rs_percentile"] = round(100 * (below + (equal - 1) / 2) / (size - 1), 1)
+        set_strength_flag(evidence.get("leaders") or {}, evidence.get("rs_percentile"))
 
 
 def refresh(client: SupabaseRestClient, cutoff: date | None = None) -> dict:

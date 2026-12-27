@@ -137,3 +137,78 @@ function rsState(window: RsWindowPoint[]): RsState {
   if (last.rs < 100 && last.rs < prior.rs) return 'LAGGING'
   return 'NEUTRAL'
 }
+
+// One point per ISO week (its last matched session). The running week counts once it reaches Friday.
+export function rsWeekly(points: RsPoint[]): RsPoint[] {
+  const weeks = new Map<string, RsPoint>()
+  for (const point of points) {
+    const day = new Date(`${point.d}T00:00:00Z`)
+    day.setUTCDate(day.getUTCDate() - (day.getUTCDay() + 6) % 7)
+    weeks.set(day.toISOString().slice(0, 10), point)
+  }
+  const list = [...weeks.values()]
+  const lastDay = points.at(-1)?.d
+  if (lastDay && new Date(`${lastDay}T00:00:00Z`).getUTCDay() !== 5) list.pop()
+  return list
+}
+
+export type RsEpisode = {
+  start: string
+  last: string
+  weeks: number
+  priceHigh: number
+  priceHighDate: string
+  priceGapPct: number
+  indexGapPct: number
+  rsGainPct: number
+  status: 'ONGOING' | 'PRICE_BREAKOUT' | 'RS_BROKEN'
+}
+export const RS_EPISODE_WINDOWS: readonly (readonly [number, string])[] = [[52, '1 năm'], [104, '2 năm'], [156, '3 năm']]
+export type RsEpisodeOptions = { weeks: number; tolerance?: number; exclude?: number; minAge?: number; belowMin?: number; belowMax?: number }
+
+// RS makes a new high while the price is still below its old high: the stock held up better than the index.
+export function rsEpisodes(weekly: RsPoint[], options: RsEpisodeOptions): RsEpisode[] {
+  const { weeks, tolerance = 0.005, exclude = 4, minAge = 8, belowMin = 0.02, belowMax = 0.25 } = options
+  const rs = weekly.map(point => point.p / point.i)
+  const size = weekly.length
+  const events: { t: number; priceHigh: number; priceHighAt: number; rsMax: number }[] = []
+  for (let t = weeks; t < size; t += 1) {
+    let rsMax = -Infinity
+    let rsMaxAt = -1
+    let priceHigh = -Infinity
+    let priceHighAt = -1
+    for (let k = t - weeks; k < t - exclude; k += 1) {
+      if (rs[k] > rsMax) { rsMax = rs[k]; rsMaxAt = k }
+      if (weekly[k].p > priceHigh) { priceHigh = weekly[k].p; priceHighAt = k }
+    }
+    if (rsMax <= 0 || priceHigh <= 0 || t - rsMaxAt < minAge || rs[t] < rsMax * (1 + tolerance)) continue
+    const ratio = weekly[t].p / priceHigh
+    if (ratio > 1 - belowMin || ratio < 1 - belowMax) continue
+    events.push({ t, priceHigh, priceHighAt, rsMax })
+  }
+  const episodes: RsEpisode[] = []
+  let cursor = 0
+  while (cursor < events.length) {
+    const first = events[cursor]
+    let lastEvent = first.t
+    let status: RsEpisode['status'] = 'ONGOING'
+    let peak = 0
+    let next = cursor
+    for (let k = first.t; k < size; k += 1) {
+      peak = Math.max(peak, rs[k])
+      if (k > first.t && weekly[k].p > first.priceHigh) { status = 'PRICE_BREAKOUT'; break }
+      if (rs[k] < peak * 0.9) { status = 'RS_BROKEN'; break }
+      if (next < events.length && events[next].t === k) { lastEvent = k; next += 1 }
+    }
+    cursor = next
+    const gain = (value: number, base: number) => base > 0 ? (value / base - 1) * 100 : 0
+    episodes.push({
+      start: weekly[first.t].d, last: weekly[lastEvent].d, weeks: lastEvent - first.t + 1,
+      priceHigh: first.priceHigh, priceHighDate: weekly[first.priceHighAt].d,
+      priceGapPct: gain(weekly[first.t].p, first.priceHigh),
+      indexGapPct: gain(weekly[first.t].i, weekly[first.priceHighAt].i),
+      rsGainPct: gain(rs[first.t], first.rsMax), status,
+    })
+  }
+  return episodes
+}

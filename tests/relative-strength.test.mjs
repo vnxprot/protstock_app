@@ -1,6 +1,6 @@
 import assert from 'node:assert/strict'
 import { test } from 'node:test'
-import { parseRsSeries, rsLine, rsSessions, rsSummary, rsWindow } from '../src/lib/relativeStrength.ts'
+import { parseRsSeries, rsEpisodes, rsLine, rsSessions, rsSummary, rsWeekly, rsWindow } from '../src/lib/relativeStrength.ts'
 
 const point = (d, p, i) => ({ d, p, i })
 const near = (actual, expected, message = '') => assert.ok(Math.abs(actual - expected) < 1e-9, `${message} ${actual} ≠ ${expected}`)
@@ -122,4 +122,38 @@ test('the database answer becomes sorted points with only rows where both closes
   assert.equal(parsed.symbol, 'FPT')
   assert.equal(parsed.revision, 'R2')
   assert.deepEqual(parseRsSeries(null).points, [])
+})
+
+const fridays = (count) => Array.from({ length: count }, (_, index) => new Date(Date.UTC(2024, 0, 5 + index * 7)).toISOString().slice(0, 10))
+
+test('weekly points keep the last matched session of each week and drop the running week', () => {
+  const days = ['2024-01-01', '2024-01-02', '2024-01-05', '2024-01-08', '2024-01-10']
+  const weekly = rsWeekly(days.map((d, index) => point(d, 100 + index, 1000)))
+  // The running week (Wednesday) is left out.
+  assert.deepEqual(weekly.map(item => [item.d, item.p]), [['2024-01-05', 102]])
+  // A Friday close completes the week.
+  assert.deepEqual(rsWeekly(days.slice(0, 3).map((d, index) => point(d, 100 + index, 1000))).map(item => item.d), ['2024-01-05'])
+})
+
+test('a new RS high below the old price high becomes one episode that ends when price breaks out', () => {
+  const dates = fridays(60)
+  const weekly = dates.map((d, k) => {
+    const p = k <= 10 ? 100 + 2 * k : k >= 40 ? 130 : 120 - (k - 10)
+    const rs = k <= 10 ? 0.12 : k < 18 ? 0.118 : 0.121 + 0.0003 * (k - 18)
+    return point(d, p, p / rs)
+  })
+  const episodes = rsEpisodes(weekly, { weeks: 10 })
+  assert.equal(episodes.length, 1)
+  const [episode] = episodes
+  assert.equal(episode.start, dates[18])
+  assert.equal(episode.last, dates[22])
+  assert.equal(episode.weeks, 5)
+  assert.equal(episode.priceHigh, 120)
+  assert.equal(episode.priceHighDate, dates[10])
+  near(episode.priceGapPct, -100 * 8 / 120)
+  near(episode.indexGapPct, (112 / 0.121 / 1000 - 1) * 100)
+  near(episode.rsGainPct, 100 * (0.121 / 0.12 - 1))
+  assert.equal(episode.status, 'PRICE_BREAKOUT')
+  // Not enough history for the longer lookbacks.
+  assert.deepEqual(rsEpisodes(weekly, { weeks: 104 }), [])
 })
