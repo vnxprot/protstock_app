@@ -18,6 +18,7 @@ from tempfile import TemporaryDirectory
 
 import httpx
 import psycopg
+from psycopg import sql
 from psycopg.types.json import Jsonb
 
 sys.path.insert(0, str(Path(__file__).resolve().parents[2] / "pipeline"))
@@ -65,6 +66,7 @@ ARCHIVES = (
 )
 
 ROW_ARCHIVE_SETS = {"research_price_bars", "research_price_sync_status", "cold_challenger_strategies", "superseded_zones"}
+CORE_FILL_TABLES = ("daily_prices", "derived_bars", "technical_snapshots")
 
 
 def digest(path: Path) -> str:
@@ -142,12 +144,33 @@ def compact_relation(conn, table):
         conn.execute("reset lock_timeout")
 
 
+def heap_mostly_empty(conn, table) -> bool:
+    """True when the heap holds over twice the bytes its live rows need."""
+    if table not in CORE_FILL_TABLES:
+        return False
+    relation = sql.Identifier("public", table)
+    with conn.cursor() as cursor:
+        cursor.execute(sql.SQL("""select pg_relation_size({}), (select n_live_tup from pg_stat_user_tables
+            where schemaname = 'public' and relname = %s)""").format(relation), (table,))
+        heap, live = cursor.fetchone()
+        if not live or heap < 5_000_000:
+            return False
+        cursor.execute(sql.SQL("select avg(pg_column_size(t.*)) from (select * from {} limit 2000) t").format(relation))
+        average = cursor.fetchone()[0]
+    return bool(average) and heap > 2 * live * float(average)
+
+
 def reclaim_core_bloat(conn):
     """Compact every relation whose dead rows or emptied pages still hold space."""
     relations = conn.execute("""select relname from pg_stat_user_tables
         where schemaname = 'public'
         and (n_dead_tup >= 1000 or (n_live_tup = 0 and pg_total_relation_size(relid) >= 1000000))
         order by pg_total_relation_size(relid) desc""").fetchall()
+    known = {table for (table,) in relations}
+    for table in CORE_FILL_TABLES:
+        # Archived price rows leave free heap pages that the planner no longer counts as dead.
+        if table not in known and heap_mostly_empty(conn, table):
+            relations.append((table,))
     for (table,) in relations:
         if database_bytes(conn) < DATABASE_TARGET:
             break
@@ -315,6 +338,46 @@ def archive_analysis(conn, storage, *, measure=False, retry_vacuum=False):
     return total
 
 
+def row_archive_specs(conn, today: date):
+    """The two bounded row exports that reclaim-history runs itself."""
+    hot = hot_session_cutoff(conn)
+    return [(name, table, predicate.format(
+        assessment_cutoff=(today - timedelta(days=ASSESSMENT_RETENTION_DAYS)).isoformat(),
+        zone_cutoff=hot.isoformat() if hot else today.isoformat()))
+        for name, table, predicate in ARCHIVES if name in {"cold_challenger_strategies", "superseded_zones"}]
+
+
+def archive_and_remove_rows(conn, storage, directory, run_id, specs) -> int:
+    """Export the selected rows to a verified private CSV, then delete exactly those rows."""
+    entries = []
+    for name, table, predicate in specs:
+        entry = archive_table(conn, directory, name, table, predicate)
+        if not entry["rows"]:
+            print(f"Nothing to archive for {name}", flush=True)
+            continue
+        if entry["bytes"] > 45 * 1024 * 1024:
+            raise RuntimeError(f"Archive {name} exceeds safe free-plan upload size; split it before cleanup")
+        upload_verified(storage, f"capacity/{run_id}/{entry['filename']}", (directory / entry["filename"]).read_bytes())
+        entries.append(entry)
+        print(f"Archived and verified {name}: {entry['rows']:,} rows, {entry['bytes']:,} compressed bytes", flush=True)
+    if not entries:
+        return 0
+    manifest = {"run_id": run_id, "project_ref": "upmqxwktvvguegqeqibn", "entries": entries,
+                "reason": "paused-challenger-assessments-and-superseded-zones"}
+    upload_verified(storage, f"capacity/{run_id}/manifest.json", json.dumps(manifest, indent=2).encode(), content_type="application/json")
+    with conn.transaction():
+        with conn.cursor() as cursor:
+            for table in sorted({entry["table"] for entry in entries}):
+                cursor.execute(f"lock table {table} in share row exclusive mode")
+            for entry in entries:
+                cursor.execute(f"select count(*), coalesce(sum(hashtextextended(row_to_json(t)::text,0)::numeric),0)::text from {entry['table']} t where {entry['predicate']}")
+                if cursor.fetchone() != (entry["rows"], entry["fingerprint"]):
+                    raise RuntimeError(f"Rows changed since archive: {entry['name']}")
+            for entry in entries:
+                cursor.execute(f"delete from {entry['table']} t where {entry['predicate']}")
+    return sum(entry["rows"] for entry in entries)
+
+
 def main() -> None:
     db_url = os.environ["SUPABASE_DB_URL"]
     key = os.environ["SUPABASE_SERVICE_ROLE_KEY"]
@@ -340,6 +403,8 @@ def main() -> None:
             if projected:
                 check_storage_budget(storage, projected)
             archive_analysis(conn, storage, retry_vacuum=True)
+            removed = archive_and_remove_rows(conn, storage, directory, run_id, row_archive_specs(conn, date.today()))
+            print(f"Paused Challenger and superseded zone rows removed: {removed:,}", flush=True)
             reclaim_core_bloat(conn)
             report_capacity(conn)
             size = database_bytes(conn)

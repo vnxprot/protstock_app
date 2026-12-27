@@ -45,6 +45,8 @@ FAST_LANE_BENCHMARK_FETCH_DAYS = 14
 # The REST client stops paging at the actual end; this bound follows calendar
 # time and cannot silently clip a six-year history at 1,300 trading sessions.
 HISTORY_START = date(2021, 1, 1)
+# 2026-12-28: the Challenger engine is paused. EOD still matures its open T+ outcomes and stores no new assessments.
+CHALLENGER_SHADOW_PAUSED = True
 
 
 def _history_limit(as_of_date: date) -> int:
@@ -1087,7 +1089,8 @@ def _write_challenger_shadow(client, pending_signals: list, market_context: dict
                     order_values[sid] = float(value)
         assessments = []
         strategy_assessments = []
-        for symbol_id, timeframe, rows, _index_rows, _result, context in pending_signals:
+        # While the engine is paused, open outcomes still mature but no new assessments are stored.
+        for symbol_id, timeframe, rows, _index_rows, _result, context in ([] if CHALLENGER_SHADOW_PAUSED else pending_signals):
             if timeframe != "D" or not rows or rows[-1]["date"] != day:
                 continue
             champion = by_symbol.get(symbol_id) or {}
