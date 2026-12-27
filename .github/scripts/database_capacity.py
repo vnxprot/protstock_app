@@ -32,7 +32,9 @@ LIVE_MACD = "MACD_BULLISH_DIVERGENCE_ZONE_V0_0_0"
 LIVE_ZONES = "core-rules-v0.0.0-trend1"
 LIVE_CHALLENGER = "v0.0.0-challenger-trend1"
 RESEARCH_RETENTION_DAYS = 400
-ASSESSMENT_RETENTION_DAYS = 180
+# Since 2026-12-28 the paused Challenger engine keeps WATCH rows without an outcome
+# for 14 days, the same boundary after which their evidence already lives in Storage.
+ASSESSMENT_RETENTION_DAYS = 14
 DATABASE_TARGET = 400_000_000
 RADAR_START_LIMIT = 440_000_000
 HOT_ANALYSIS_SESSIONS = 10
@@ -58,7 +60,11 @@ ARCHIVES = (
      "engine_version <> 'v0.0.0-challenger-trend1' and not exists (select 1 from public.challenger_strategy_tplus_outcomes o where o.symbol_id=t.symbol_id and o.signal_date=t.trading_date and o.engine_version=t.engine_version and o.strategy_code=t.strategy_code)"),
     ("cold_challenger_strategies", "public.challenger_strategy_assessments",
      "engine_version = 'v0.0.0-challenger-trend1' and trading_date < date '{assessment_cutoff}' and action='WATCH' and not exists (select 1 from public.challenger_strategy_tplus_outcomes o where o.symbol_id=t.symbol_id and o.signal_date=t.trading_date and o.engine_version=t.engine_version and o.strategy_code=t.strategy_code)"),
+    # Zones the analysis no longer reads: superseded on a session older than the hot window.
+    ("superseded_zones", "public.support_resistance_zones", "not active and as_of_date < date '{zone_cutoff}'"),
 )
+
+ROW_ARCHIVE_SETS = {"research_price_bars", "research_price_sync_status", "cold_challenger_strategies", "superseded_zones"}
 
 
 def digest(path: Path) -> str:
@@ -137,16 +143,17 @@ def compact_relation(conn, table):
 
 
 def reclaim_core_bloat(conn):
+    """Compact every relation whose dead rows or emptied pages still hold space."""
     relations = conn.execute("""select relname from pg_stat_user_tables
-        where schemaname = 'public' and relname in ('daily_prices', 'derived_bars', 'technical_snapshots')
-        and n_dead_tup >= 1000 and n_dead_tup >= n_live_tup * 0.02
+        where schemaname = 'public'
+        and (n_dead_tup >= 1000 or (n_live_tup = 0 and pg_total_relation_size(relid) >= 1000000))
         order by pg_total_relation_size(relid) desc""").fetchall()
     for (table,) in relations:
         if database_bytes(conn) < DATABASE_TARGET:
             break
         before = database_bytes(conn)
         compact_relation(conn, table)
-        print(f"Core relation {table}: database {before:,} -> {database_bytes(conn):,} bytes", flush=True)
+        print(f"Relation {table}: database {before:,} -> {database_bytes(conn):,} bytes", flush=True)
 
 
 def compact_minute_history(conn, storage, *, measure=False):
@@ -244,12 +251,30 @@ def archive_analysis_day(conn, storage, table, day, select, update, *, measure):
     return 0, 0, 0
 
 
-def archive_analysis(conn, storage, *, measure=False, retry_vacuum=False):
-    cutoff = conn.execute("""select min(ip.trading_date) from (
+def hot_session_cutoff(conn):
+    """First of the ten most recent completed VN-Index sessions, or None when the calendar is short."""
+    return conn.execute("""select min(ip.trading_date) from (
         select p.trading_date from public.market_index_prices p join public.market_indices i on i.id=p.index_id
         where i.code='VNINDEX' and p.trading_date <= (now() at time zone 'Asia/Ho_Chi_Minh')::date
         order by p.trading_date desc limit %s) ip
-        having count(*)=%s""", (HOT_ANALYSIS_SESSIONS, HOT_ANALYSIS_SESSIONS)).fetchone()
+        having count(*)=%s""", (HOT_ANALYSIS_SESSIONS, HOT_ANALYSIS_SESSIONS)).fetchone()[0]
+
+
+def report_column_weights(conn):
+    """Average and total bytes per column of the stored price rows, for the capacity audit."""
+    columns = [row[0] for row in conn.execute("""select column_name from information_schema.columns
+        where table_schema = 'public' and table_name = 'daily_prices' order by ordinal_position""")]
+    if not columns:
+        return
+    sizes = ", ".join(f'coalesce(sum(pg_column_size(t."{name}"), 0), 0) as "{name}"' for name in columns)
+    row = conn.execute(f'select count(*), round(avg(pg_column_size(t.*)), 1), {sizes} from public.daily_prices t').fetchone()
+    print(f"Price row bytes: {row[0]:,} rows, {row[1]} bytes per row on average", flush=True)
+    for name, total in sorted(zip(columns, row[2:]), key=lambda item: -item[1]):
+        print(f"Price column bytes: {name} = {int(total):,}", flush=True)
+
+
+def archive_analysis(conn, storage, *, measure=False, retry_vacuum=False):
+    cutoff = hot_session_cutoff(conn)
     if cutoff is None:
         print("No complete hot-session calendar for analysis retention", flush=True)
         return 0
@@ -302,6 +327,7 @@ def main() -> None:
         run_id = os.environ["GITHUB_RUN_ID"] + "-" + os.environ.get("GITHUB_RUN_ATTEMPT", "1")
         report_capacity(conn)
         if mode == "audit":
+            report_column_weights(conn)
             compact_minute_history(conn, storage, measure=True)
             compact_job_details(conn, storage, directory, run_id, measure=True)
             archive_analysis(conn, storage, measure=True)
@@ -325,9 +351,9 @@ def main() -> None:
         # A unique path prevents a failed or partial attempt from overwriting an earlier archive.
         cutoff = date.today() - timedelta(days=RESEARCH_RETENTION_DAYS)
         assessment_cutoff = date.today() - timedelta(days=ASSESSMENT_RETENTION_DAYS)
-        archive_specs = [(name, table, predicate.format(assessment_cutoff=assessment_cutoff.isoformat()))
+        archive_specs = [(name, table, predicate.format(assessment_cutoff=assessment_cutoff.isoformat(), zone_cutoff=hot_session_cutoff(conn).isoformat()))
                          for name, table, predicate in ARCHIVES
-                         if mode != "rollover" or name in {"research_price_bars", "research_price_sync_status", "cold_challenger_strategies"}]
+                         if mode != "rollover" or name in ROW_ARCHIVE_SETS]
         print("Before maintenance:", conn.execute("""select relname, pg_total_relation_size(relid), n_live_tup, n_dead_tup
             from pg_stat_user_tables order by pg_total_relation_size(relid) desc limit 8""").fetchall())
         entries = []

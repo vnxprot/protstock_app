@@ -85,6 +85,18 @@ provenance in Storage. Logs report relation sizes and dead tuple estimates befor
 maintenance, the resulting database size, and warnings above the 400 MB operating
 target. Repair is dispatched only below the conservative 500 MB limit.
 
+## Điều chỉnh ngày 28/12/2026
+
+Lần audit ngày 27/12/2026 cho thấy PostgreSQL ở 605,2 MB và không còn dòng nào đủ điều kiện theo luật cũ. Ba thay đổi được áp dụng:
+
+- **Challenger đang tạm dừng:** dòng WATCH không có kết quả T+ của engine `v0.0.0-challenger-trend1` được lưu trữ và xoá sau 14 ngày, thay vì 180 ngày. Đây cũng là mốc mà bằng chứng của dòng đó đã nằm trong Storage.
+- **Vùng hỗ trợ kháng cự đã thay thế:** vùng `active = false` có `as_of_date` cũ hơn 10 phiên VN-Index được lưu trữ và xoá. Việc này cũng chạy trong lượt `rollover` hằng tuần.
+- **Dọn phần bị chiếm:** lượt `reclaim-history` chạy `VACUUM FULL` cho mọi bảng có từ 1.000 dòng chết, hoặc bảng không còn dòng sống mà vẫn chiếm từ 1 MB.
+
+Cả hai nhóm dòng trên đều được xuất ra tệp CSV nén trong bucket riêng tư `database-archives` và đọc lại để kiểm tra trước khi xoá. Chế độ `audit` giờ in thêm số byte theo từng cột của `daily_prices`.
+
+Lượt `reclaim-history` vẫn báo lỗi khi PostgreSQL còn trên 440 MB. Đó là chốt chặn để không xếp lịch nạp bù Radar khi chưa đủ chỗ, chứ không phải lỗi của bước dọn.
+
 ## Restore
 
 Download the private archive objects using a service-role credential. Verify
