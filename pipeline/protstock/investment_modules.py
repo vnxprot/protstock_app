@@ -152,9 +152,11 @@ def leader_snapshot(rows: list[dict]) -> dict:
 
 def publish_leader_snapshot(client: SupabaseRestClient, snapshot: dict) -> None:
     content = gzip.compress(json.dumps(snapshot, separators=(",", ":"), default=str).encode(), mtime=0)
-    check_storage_budget(client._archive().client, len(content))
-    response = client._request("POST", f"/storage/v1/object/{LEADER_BUCKET}/{LEADER_OBJECT}", content=content,
-                              headers={"x-upsert": "true", "Content-Type": "application/gzip", "Cache-Control": "max-age=300"})
+    # Storage lives at the project root, not under the PostgREST /rest/v1 prefix.
+    archive = client._archive()
+    check_storage_budget(archive.client, len(content))
+    response = archive.client.post(f"/storage/v1/object/{LEADER_BUCKET}/{LEADER_OBJECT}", content=content,
+                                   headers={"x-upsert": "true", "Content-Type": "application/gzip", "Cache-Control": "max-age=300"})
     response.raise_for_status()
 
 

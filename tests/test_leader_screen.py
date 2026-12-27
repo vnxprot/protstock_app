@@ -51,6 +51,29 @@ def test_leader_snapshot_keeps_only_what_the_tab_reads():
     assert leader_snapshot([])["rows"] == []
 
 
+def test_leader_snapshot_uses_the_storage_endpoint_not_the_rest_prefix():
+    import httpx
+    from types import SimpleNamespace
+    from protstock.investment_modules import publish_leader_snapshot
+    from protstock.research_archive import ResearchArchive
+
+    seen = []
+
+    def handler(request: httpx.Request) -> httpx.Response:
+        seen.append(str(request.url))
+        if request.url.path == "/rest/v1/rpc/protstock_storage_bytes":
+            return httpx.Response(200, json=1000)
+        assert request.headers["x-upsert"] == "true" and request.headers["Content-Type"] == "application/gzip"
+        return httpx.Response(200, json={"Key": "leader-screen/leader-screen.json.gz"})
+
+    archive = ResearchArchive("https://example.supabase.co", "service", transport=httpx.MockTransport(handler))
+    try:
+        publish_leader_snapshot(SimpleNamespace(_archive=lambda: archive), {"rows": [{"symbol_id": 1}]})
+    finally:
+        archive.client.close()
+    assert seen[-1] == "https://example.supabase.co/storage/v1/object/leader-screen/leader-screen.json.gz"
+
+
 def test_short_history_is_reported_as_unavailable():
     daily = _bars([100.0] * 40)
     assert assess_leaders(daily, _weeks(daily), daily) == {"available": False}
